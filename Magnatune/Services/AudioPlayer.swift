@@ -154,10 +154,14 @@ final class AudioPlayer: ObservableObject {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default)
         try? session.setActive(true)
+        OutputBuffer.enlarge()
         updateRoute()
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.updateRoute() }
+            Task { @MainActor in
+                OutputBuffer.enlarge()     // a new output device starts with its default buffer
+                self?.updateRoute()
+            }
         }
     }
 
