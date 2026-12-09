@@ -143,6 +143,7 @@ func magnatuneDestination(for value: AnyHashable) -> some View {
     case is DownloadsRef:          DownloadsView()
     case is RecommendedRef:        RecommendedView()
     case is HelpRef:               HelpView()
+    case is EqualizerRef:          EqualizerView()
     default:                       EmptyView()
     }
 }
@@ -207,6 +208,7 @@ enum NavValue: Hashable, Codable {
     case downloads
     case recommended
     case help
+    case equalizer
 
     /// Wrap one of the app's Hashable nav targets. Returns nil for anything not navigable.
     init?(_ value: AnyHashable) {
@@ -222,6 +224,7 @@ enum NavValue: Hashable, Codable {
         case is DownloadsRef:           self = .downloads
         case is RecommendedRef:         self = .recommended
         case is HelpRef:                self = .help
+        case is EqualizerRef:           self = .equalizer
         default:                        return nil
         }
     }
@@ -243,6 +246,7 @@ enum NavValue: Hashable, Codable {
         case .downloads:              path.append(DownloadsRef())
         case .recommended:            path.append(RecommendedRef())
         case .help:                   path.append(HelpRef())
+        case .equalizer:              path.append(EqualizerRef())
         }
     }
 
@@ -260,6 +264,7 @@ enum NavValue: Hashable, Codable {
         case .downloads:              return AnyHashable(DownloadsRef())
         case .recommended:            return AnyHashable(RecommendedRef())
         case .help:                   return AnyHashable(HelpRef())
+        case .equalizer:              return AnyHashable(EqualizerRef())
         }
     }
 }
@@ -548,6 +553,7 @@ struct ModernNavHost<Root: View>: View {
                 .navigationDestination(for: DownloadsRef.self) { _ in DownloadsView().onAppear { highlight(.myPlaylists) } }
                 .navigationDestination(for: RecommendedRef.self) { _ in RecommendedView().onAppear { highlight(.myPlaylists) } }
                 .navigationDestination(for: HelpRef.self) { _ in HelpView().onAppear { highlight(nil) } }
+                .navigationDestination(for: EqualizerRef.self) { _ in EqualizerView().onAppear { highlight(.settings) } }
         }
         .scrollContentBackground(.hidden)
         .onChange(of: router.path) { newPath in

@@ -26,16 +26,21 @@ enum ChannelMode: String, CaseIterable, Identifiable {
     static let defaultsKey = "audio.channelMode"
 }
 
-/// Builds an AVAudioMix whose MTAudioProcessingTap duplicates one channel of a stereo item
-/// into the other. Works on file and progressive-HTTP assets (all Magnatune audio); a mono
-/// source passes through unchanged.
+/// Builds an AVAudioMix whose MTAudioProcessingTap (a) duplicates one channel of a stereo item
+/// into the other (stereo pair) and/or (b) runs the 10-band equalizer (Equalizer.swift).
+/// Works on file and progressive-HTTP assets (all Magnatune audio); a mono source gets the EQ
+/// but no channel copy.
 enum ChannelTap {
-    /// Returns nil for `.normal` (no tap at all, so ordinary playback carries zero risk) or
-    /// when the asset has no audio track / the tap can't be created.
+    /// Returns nil when neither is needed — `.normal` channel mode and EQ off — so ordinary
+    /// playback carries no tap at all; also nil when the asset has no audio track or the tap
+    /// can't be created. EQ gain changes reach a live tap directly (EQRealtime); only turning
+    /// EQ on/off needs a new mix (AudioPlayer.applyAudioMixToCurrentItems).
+    @MainActor
     static func audioMix(for asset: AVAsset, mode: ChannelMode) async -> AVAudioMix? {
-        guard mode != .normal,
+        let eq = Equalizer.shared.isEnabled || Equalizer.shared.spectrumWanted   // spectrum needs the tap too
+        guard mode != .normal || eq,
               let track = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
-        let ctx = TapContext(sourceChannel: mode == .left ? 0 : 1)
+        let ctx = TapContext(sourceChannel: mode == .normal ? nil : (mode == .left ? 0 : 1), eq: eq)
         let info = Unmanaged.passRetained(ctx).toOpaque()
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
@@ -59,11 +64,14 @@ enum ChannelTap {
 /// Per-tap state, owned by the tap (released in finalize). Written in prepare, read on the
 /// real-time audio thread in process.
 private final class TapContext {
-    let sourceChannel: Int
+    let sourceChannel: Int?          // nil = no channel copy
+    let wantsEQ: Bool
     var channels = 0
     var interleaved = false
     var bytesPerSample = 4
-    init(sourceChannel: Int) { self.sourceChannel = sourceChannel }
+    var sampleRate = 44100.0
+    var eq: EQProcessor?             // made in prepare when the format is Float32
+    init(sourceChannel: Int?, eq: Bool) { self.sourceChannel = sourceChannel; self.wantsEQ = eq }
 }
 
 private func context(_ tap: MTAudioProcessingTap) -> TapContext {
@@ -84,14 +92,18 @@ private let tapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, format i
     ctx.channels = Int(f.mChannelsPerFrame)
     ctx.interleaved = (f.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
     ctx.bytesPerSample = max(1, Int(f.mBitsPerChannel) / 8)
+    ctx.sampleRate = f.mSampleRate > 0 ? f.mSampleRate : 44100
+    let isFloat32 = (f.mFormatFlags & kAudioFormatFlagIsFloat) != 0 && f.mBitsPerChannel == 32
+    ctx.eq = ctx.wantsEQ && isFloat32 ? EQProcessor(channels: ctx.channels, sampleRate: f.mSampleRate) : nil
 }
 
 private let tapProcess: MTAudioProcessingTapProcessCallback = { tap, frames, _, bufferList, framesOut, flagsOut in
     guard MTAudioProcessingTapGetSourceAudio(tap, frames, bufferList, flagsOut, nil, framesOut) == noErr else { return }
     let ctx = context(tap)
-    guard ctx.channels == 2 else { return }            // mono (or surround): leave as is
     let abl = UnsafeMutableAudioBufferListPointer(bufferList)
-    let src = ctx.sourceChannel, dst = 1 - ctx.sourceChannel
+    defer { if let eq = ctx.eq { runEQ(eq, abl, frames: Int(framesOut.pointee), ctx: ctx) } }
+    guard ctx.channels == 2, let src = ctx.sourceChannel else { return }   // mono / surround / EQ only: no copy
+    let dst = 1 - src
     if !ctx.interleaved {
         guard abl.count >= 2, let s = abl[src].mData, let d = abl[dst].mData else { return }
         memcpy(d, s, Int(min(abl[src].mDataByteSize, abl[dst].mDataByteSize)))
@@ -104,5 +116,24 @@ private let tapProcess: MTAudioProcessingTapProcessCallback = { tap, frames, _, 
             let frame = p + i * 2 * bps
             memcpy(frame + dst * bps, frame + src * bps, bps)
         }
+    }
+}
+
+/// Equalizer pass over a Float32 buffer list (after any channel copy).
+private func runEQ(_ eq: EQProcessor, _ abl: UnsafeMutableAudioBufferListPointer, frames: Int, ctx: TapContext) {
+    guard frames > 0 else { return }
+    if ctx.interleaved {
+        guard abl.count >= 1, let base = abl[0].mData else { return }
+        let p = base.assumingMemoryBound(to: Float.self)
+        for ch in 0..<ctx.channels { eq.process(p + ch, frames: frames, channel: ch, stride: ctx.channels) }
+        EQSpectrumFeed.shared.write(p, nil, frames: frames, stride: ctx.channels, channels: ctx.channels, sampleRate: ctx.sampleRate)
+    } else {
+        for ch in 0..<min(abl.count, ctx.channels) {
+            guard let d = abl[ch].mData else { continue }
+            eq.process(d.assumingMemoryBound(to: Float.self), frames: frames, channel: ch, stride: 1)
+        }
+        guard abl.count >= 1, let d0 = abl[0].mData else { return }
+        let d1 = abl.count >= 2 && ctx.channels >= 2 ? abl[1].mData.map { UnsafePointer($0.assumingMemoryBound(to: Float.self)) } : nil
+        EQSpectrumFeed.shared.write(d0.assumingMemoryBound(to: Float.self), d1, frames: frames, stride: 1, channels: ctx.channels, sampleRate: ctx.sampleRate)
     }
 }

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var creds: Credentials
     @EnvironmentObject var user: UserStore
+    @ObservedObject private var eq = Equalizer.shared
     @State private var albumCount = 0
     @State private var songCount = 0
     @State private var playlistCount = 0
@@ -123,6 +124,24 @@ struct SettingsView: View {
                 }
             } header: { Text("Playback") } footer: {
                 Text("Smoothly fades the end of each track into the next, over the chosen duration (1–10 seconds).")
+            }
+
+            groupDivider
+
+            Section {
+                NavLink(value: EqualizerRef()) {
+                    HStack {
+                        Text("Equalizer").foregroundStyle(Color.primary)
+                        Spacer(minLength: 12)
+                        Text(eq.label).foregroundStyle(.secondary)
+                        if #available(iOS 16.0, *) {   // iOS 15's NavigationLink draws its own chevron
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+            } header: { Text("Sound") } footer: {
+                Text("Boost or cut bass, mids and treble, with presets and your own saved settings.")
             }
 
             groupDivider

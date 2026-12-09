@@ -49,11 +49,11 @@ final class AudioPlayer: ObservableObject {
     @Published var soloChannelMode: ChannelMode = ChannelMode(rawValue: UserDefaults.standard.string(forKey: ChannelMode.defaultsKey) ?? "") ?? .normal {
         didSet {
             UserDefaults.standard.set(soloChannelMode.rawValue, forKey: ChannelMode.defaultsKey)
-            applyChannelModeToCurrentItems()
+            applyAudioMixToCurrentItems()
         }
     }
     /// Set by StereoPair while paired; overrides the solo setting.
-    var pairChannelOverride: ChannelMode? { didSet { applyChannelModeToCurrentItems() } }
+    var pairChannelOverride: ChannelMode? { didSet { applyAudioMixToCurrentItems() } }
     var channelMode: ChannelMode { pairChannelOverride ?? soloChannelMode }
 
     // MARK: Stereo pair (synchronized playback across two devices)
@@ -148,7 +148,10 @@ final class AudioPlayer: ObservableObject {
         configureSession()
         setupRemoteCommands()
         startTicker()
+        // The EQ tap is only installed while needed, so turning EQ on/off rebuilds the mixes.
+        eqObserver = Equalizer.shared.enabledChanged.sink { [weak self] _ in self?.applyAudioMixToCurrentItems() }
     }
+    private var eqObserver: AnyCancellable?
 
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
@@ -670,8 +673,9 @@ final class AudioPlayer: ObservableObject {
         }
     }
 
-    /// Re-apply the channel mode to the item(s) already loaded (Settings change or pairing).
-    private func applyChannelModeToCurrentItems() {
+    /// Re-apply the channel mode / equalizer on-off to the item(s) already loaded (Settings
+    /// change, pairing, or Equalizer.enabledChanged).
+    private func applyAudioMixToCurrentItems() {
         let mode = channelMode
         for p in players {
             guard let item = p.currentItem else { continue }
